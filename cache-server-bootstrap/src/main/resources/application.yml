@@ -42,6 +42,26 @@ management:
   health.redis.enabled: true
   health.db.enabled: true
 cacheserver:
+  state:
+    resilience:
+      redis:
+        timeout: ${REDIS_STATE_TIMEOUT:2s}
+        failure-rate-threshold: ${REDIS_STATE_FAILURE_RATE_THRESHOLD:50}
+        slow-call-rate-threshold: ${REDIS_STATE_SLOW_CALL_RATE_THRESHOLD:80}
+        slow-call-duration-threshold: ${REDIS_STATE_SLOW_CALL_DURATION_THRESHOLD:1s}
+        sliding-window-size: ${REDIS_STATE_SLIDING_WINDOW_SIZE:20}
+        minimum-number-of-calls: ${REDIS_STATE_MINIMUM_NUMBER_OF_CALLS:10}
+        wait-duration-in-open-state: ${REDIS_STATE_OPEN_WAIT:15s}
+        permitted-calls-in-half-open-state: ${REDIS_STATE_HALF_OPEN_CALLS:3}
+      oracle:
+        timeout: ${ORACLE_STATE_TIMEOUT:5s}
+        failure-rate-threshold: ${ORACLE_STATE_FAILURE_RATE_THRESHOLD:50}
+        slow-call-rate-threshold: ${ORACLE_STATE_SLOW_CALL_RATE_THRESHOLD:80}
+        slow-call-duration-threshold: ${ORACLE_STATE_SLOW_CALL_DURATION_THRESHOLD:3s}
+        sliding-window-size: ${ORACLE_STATE_SLIDING_WINDOW_SIZE:20}
+        minimum-number-of-calls: ${ORACLE_STATE_MINIMUM_NUMBER_OF_CALLS:10}
+        wait-duration-in-open-state: ${ORACLE_STATE_OPEN_WAIT:30s}
+        permitted-calls-in-half-open-state: ${ORACLE_STATE_HALF_OPEN_CALLS:3}
   security:
     enabled: ${SECURITY_ENABLED:false}
     tenant-claim: ${TENANT_CLAIM:tenant_id}
