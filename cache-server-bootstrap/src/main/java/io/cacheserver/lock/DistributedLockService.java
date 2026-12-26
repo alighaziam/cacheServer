@@ -61,6 +61,8 @@ public class DistributedLockService {
     }
 
     public CompletionStage<Boolean> renew(String tenantId, String resource, LockLease lease, Duration leaseTtl) {
+        validate(tenantId, "tenantId");
+        validate(resource, "resource");
         validateLease(lease);
         long ttlMillis = ttlMillis(leaseTtl);
         return redis.execute(RENEW_SCRIPT, List.of(lockKey(tenantId, resource)),
@@ -71,6 +73,8 @@ public class DistributedLockService {
     }
 
     public CompletionStage<Boolean> release(String tenantId, String resource, LockLease lease) {
+        validate(tenantId, "tenantId");
+        validate(resource, "resource");
         validateLease(lease);
         return redis.execute(RELEASE_SCRIPT, List.of(lockKey(tenantId, resource)), lease.token())
                 .single()
