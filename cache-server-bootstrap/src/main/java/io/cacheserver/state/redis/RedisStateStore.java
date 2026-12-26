@@ -33,7 +33,7 @@ public class RedisStateStore implements StateStore {
         else
           redis.call('SET', KEYS[1], ARGV[2])
         end
-        return tonumber(ARGV[1]) + 1
+        return -3
         """, Long.class);
     private static final DefaultRedisScript<Long> DELETE_SCRIPT = new DefaultRedisScript<>("""
         local current = redis.call('GET', KEYS[1])
@@ -83,7 +83,7 @@ public class RedisStateStore implements StateStore {
         return redis.execute(UPDATE_SCRIPT, List.of(redisKey(record.tenantId(), record.category(), record.key())),
                         Long.toString(expectedVersion), serialize(record), Long.toString(ttlMillis))
                 .single().flatMap(result -> {
-                    if (result != null && result == expectedVersion + 1) return Mono.just(record);
+                    if (result != null && result == -3) return Mono.just(record);
                     if (result != null && result >= 0) return Mono.error(new StateVersionConflictException(expectedVersion, result));
                     if (result != null && result == -1) return Mono.error(new IllegalStateException("State does not exist"));
                     return Mono.error(new IllegalStateException("Stored state payload is invalid"));
