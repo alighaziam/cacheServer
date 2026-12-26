@@ -2,6 +2,7 @@ package io.cacheserver.state.redis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -14,6 +15,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletionException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -69,8 +71,9 @@ class RedisStateStoreIntegrationTest {
                 1, created, null, Map.of("subject", "user-2"));
         assertEquals(updated, store.update(updated, 0).toCompletableFuture().join());
 
-        assertThrows(StateVersionConflictException.class, () ->
+        CompletionException conflict = assertThrows(CompletionException.class, () ->
                 store.update(updated, 0).toCompletableFuture().join());
+        assertInstanceOf(StateVersionConflictException.class, conflict.getCause());
 
         assertTrue(store.delete("tenant-redis-it", StateCategory.SESSION, key, 1)
                 .toCompletableFuture().join());
@@ -85,7 +88,9 @@ class RedisStateStoreIntegrationTest {
                 0, Instant.now(), null, Map.of("value", "original"));
         store.create(record).toCompletableFuture().join();
 
-        assertThrows(IllegalStateException.class, () -> store.create(record).toCompletableFuture().join());
+        CompletionException duplicate = assertThrows(CompletionException.class,
+                () -> store.create(record).toCompletableFuture().join());
+        assertInstanceOf(IllegalStateException.class, duplicate.getCause());
         assertEquals(record, store.find("tenant-redis-it", StateCategory.CACHE_ENTRY, key)
                 .toCompletableFuture().join().orElseThrow());
     }
