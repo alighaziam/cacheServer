@@ -1,121 +1,180 @@
 package io.cacheserver.idempotency;
 
-import io.cacheserver.core.state.StateCategory;
-import io.cacheserver.core.state.StateRecord;
-import io.cacheserver.core.state.StateStore;
 import java.time.Duration;
-import java.time.Instant;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.Optional;
 import java.util.concurrent.CompletionStage;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
-/** Durable idempotency reservation backed by Oracle through StateStoreRouter. */
+/**
+ * Oracle-backed idempotency store. A unique (tenant,key) constraint arbitrates
+ * concurrent first requests; response data is persisted for deterministic replay.
+ */
 @Service
 public class IdempotencyService {
     public enum Status { RESERVED, IN_PROGRESS, COMPLETED, FAILED }
-    public record Reservation(Status status, StateRecord record) {}
 
-    private final StateStore stateStore;
+    public record Reservation(
+            Status status,
+            String tenantId,
+            String idempotencyKey,
+            String requestHash,
+            Integer responseCode,
+            String responseReference,
+            String responsePayload) {
+    }
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transactions;
     private final Duration retention;
 
-    public IdempotencyService(StateStore stateStore,
+    public IdempotencyService(JdbcTemplate jdbc, TransactionTemplate transactions,
             @Value("${cacheserver.idempotency.retention:P7D}") Duration retention) {
-        if (retention.isNegative() || retention.isZero()) {
+        if (retention == null || retention.isNegative() || retention.isZero()) {
             throw new IllegalArgumentException("Idempotency retention must be positive");
         }
-        this.stateStore = stateStore;
+        this.jdbc = jdbc;
+        this.transactions = transactions;
         this.retention = retention;
     }
 
     public CompletionStage<Reservation> reserve(String tenantId, String idempotencyKey, String requestHash) {
-        validate(tenantId, "tenantId");
-        validate(idempotencyKey, "idempotencyKey");
-        validate(requestHash, "requestHash");
-        return stateStore.find(tenantId, StateCategory.IDEMPOTENCY_RECORD, idempotencyKey)
-                .thenCompose(existing -> {
-                    if (existing.isPresent()) {
-                        return CompletableFuture.completedFuture(resolve(existing.get(), requestHash));
-                    }
-                    return createReservation(tenantId, idempotencyKey, requestHash);
-                });
+        validateIdentity(tenantId, idempotencyKey, requestHash);
+        return Mono.fromCallable(() -> reserveBlocking(tenantId, idempotencyKey, requestHash))
+                .subscribeOn(Schedulers.boundedElastic()).toFuture();
     }
 
-    public CompletionStage<StateRecord> complete(String tenantId, String idempotencyKey,
-            String requestHash, String responseReference) {
-        return transition(tenantId, idempotencyKey, requestHash, "COMPLETED", responseReference);
+    /** Backward-compatible completion when only an external response reference is retained. */
+    public CompletionStage<Reservation> complete(String tenantId, String key, String requestHash,
+            String responseReference) {
+        return complete(tenantId, key, requestHash, null, responseReference, null);
     }
 
-    public CompletionStage<StateRecord> fail(String tenantId, String idempotencyKey,
-            String requestHash, String failureReference) {
-        return transition(tenantId, idempotencyKey, requestHash, "FAILED", failureReference);
+    /** Persist the response needed to replay the original HTTP result. */
+    public CompletionStage<Reservation> complete(String tenantId, String key, String requestHash,
+            Integer responseCode, String responseReference, String responsePayload) {
+        validateIdentity(tenantId, key, requestHash);
+        if (responseCode != null && (responseCode < 100 || responseCode > 599)) {
+            throw new IllegalArgumentException("responseCode must be between 100 and 599");
+        }
+        if (responseReference != null && responseReference.length() > 500) {
+            throw new IllegalArgumentException("responseReference must be at most 500 characters");
+        }
+        return Mono.fromCallable(() -> transition(tenantId, key, requestHash, Status.COMPLETED,
+                        responseCode, responseReference, responsePayload))
+                .subscribeOn(Schedulers.boundedElastic()).toFuture();
     }
 
-    private CompletionStage<Reservation> createReservation(String tenantId, String key, String hash) {
-        Instant now = Instant.now();
-        StateRecord record = new StateRecord(key, tenantId, StateCategory.IDEMPOTENCY_RECORD, 0,
-                now, now.plus(retention), Map.of("requestHash", hash, "status", "IN_PROGRESS"));
-        return stateStore.create(record).thenApply(created -> new Reservation(Status.RESERVED, created))
-                .exceptionallyCompose(error -> stateStore.find(tenantId, StateCategory.IDEMPOTENCY_RECORD, key)
-                        .thenCompose(existing -> {
-                            if (existing.isPresent()) {
-                                return CompletableFuture.completedFuture(resolve(existing.get(), hash));
-                            }
-                            return CompletableFuture.failedFuture(unwrap(error));
-                        }));
+    public CompletionStage<Reservation> fail(String tenantId, String key, String requestHash,
+            String failureReference) {
+        validateIdentity(tenantId, key, requestHash);
+        if (failureReference != null && failureReference.length() > 500) {
+            throw new IllegalArgumentException("failureReference must be at most 500 characters");
+        }
+        return Mono.fromCallable(() -> transition(tenantId, key, requestHash, Status.FAILED,
+                        null, failureReference, null))
+                .subscribeOn(Schedulers.boundedElastic()).toFuture();
     }
 
-    private CompletionStage<StateRecord> transition(String tenantId, String key, String hash,
-            String nextStatus, String reference) {
-        return stateStore.find(tenantId, StateCategory.IDEMPOTENCY_RECORD, key).thenCompose(found -> {
-            if (found.isEmpty()) return CompletableFuture.failedFuture(
-                    new IllegalStateException("Idempotency reservation does not exist"));
-            StateRecord current = found.get();
-            if (!hash.equals(current.attributes().get("requestHash"))) {
-                return CompletableFuture.failedFuture(new IllegalArgumentException(
-                        "Idempotency key was already used with a different request hash"));
-            }
-            String status = current.attributes().get("status");
-            if ("COMPLETED".equals(status)) {
-                if ("COMPLETED".equals(nextStatus)
-                        && java.util.Objects.equals(reference, current.attributes().get("responseReference"))) {
-                    return CompletableFuture.completedFuture(current);
+    /** Returns the stored result only after successful completion and hash verification. */
+    public CompletionStage<Optional<Reservation>> replay(String tenantId, String key, String requestHash) {
+        validateIdentity(tenantId, key, requestHash);
+        return Mono.fromCallable(() -> {
+            Optional<Reservation> found = find(tenantId, key);
+            if (found.isEmpty()) return Optional.empty();
+            Reservation current = found.get();
+            verifyHash(current, requestHash);
+            return current.status() == Status.COMPLETED ? found : Optional.empty();
+        }).subscribeOn(Schedulers.boundedElastic()).toFuture();
+    }
+
+    private Reservation reserveBlocking(String tenantId, String key, String hash) {
+        try {
+            return transactions.execute(status -> {
+                // Expired keys may be reused; deletion and insertion are one transaction.
+                jdbc.update("""
+                    DELETE FROM CS_IDEMPOTENCY
+                     WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND EXPIRES_AT < SYSTIMESTAMP
+                    """, tenantId, key);
+                jdbc.update("""
+                    INSERT INTO CS_IDEMPOTENCY
+                      (TENANT_ID, IDEMPOTENCY_KEY, REQUEST_HASH, STATUS, CREATED_AT, UPDATED_AT, EXPIRES_AT)
+                    VALUES (?, ?, ?, 'IN_PROGRESS', SYSTIMESTAMP, SYSTIMESTAMP,
+                            SYSTIMESTAMP + NUMTODSINTERVAL(?, 'SECOND'))
+                    """, tenantId, key, hash, retention.toSeconds());
+                return new Reservation(Status.RESERVED, tenantId, key, hash, null, null, null);
+            });
+        } catch (DuplicateKeyException duplicate) {
+            Reservation existing = find(tenantId, key).orElseThrow(() -> duplicate);
+            verifyHash(existing, hash);
+            return existing;
+        }
+    }
+
+    private Reservation transition(String tenantId, String key, String hash, Status next,
+            Integer responseCode, String responseReference, String responsePayload) {
+        return transactions.execute(status -> {
+            Optional<Reservation> found = find(tenantId, key);
+            if (found.isEmpty()) throw new IllegalStateException("Idempotency reservation does not exist");
+            Reservation current = found.get();
+            verifyHash(current, hash);
+            if (current.status() == Status.COMPLETED) {
+                if (next == Status.COMPLETED && sameResponse(current, responseCode, responseReference, responsePayload)) {
+                    return current;
                 }
-                return CompletableFuture.failedFuture(new IllegalStateException("Completed idempotency record is immutable"));
+                throw new IllegalStateException("Completed idempotency record is immutable");
             }
-            if (!"IN_PROGRESS".equals(status)) {
-                return CompletableFuture.failedFuture(new IllegalStateException("Idempotency record is not in progress"));
+            if (current.status() != Status.IN_PROGRESS) {
+                throw new IllegalStateException("Idempotency record is not in progress");
             }
-            Map<String, String> attributes = new HashMap<>(current.attributes());
-            attributes.put("status", nextStatus);
-            if (reference != null && !reference.isBlank()) attributes.put("responseReference", reference);
-            StateRecord updated = new StateRecord(current.key(), current.tenantId(), current.category(),
-                    current.version() + 1, current.createdAt(), current.expiresAt(), attributes);
-            return stateStore.update(updated, current.version());
+            int changed = jdbc.update("""
+                UPDATE CS_IDEMPOTENCY
+                   SET STATUS = ?, RESPONSE_CODE = ?, RESPONSE_REF = ?, RESPONSE_PAYLOAD = ?,
+                       UPDATED_AT = SYSTIMESTAMP
+                 WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND REQUEST_HASH = ? AND STATUS = 'IN_PROGRESS'
+                """, next.name(), responseCode, responseReference, responsePayload, tenantId, key, hash);
+            if (changed != 1) throw new IllegalStateException("Idempotency reservation changed concurrently");
+            return new Reservation(next, tenantId, key, hash, responseCode, responseReference, responsePayload);
         });
     }
 
-    private Reservation resolve(StateRecord record, String requestHash) {
-        if (!requestHash.equals(record.attributes().get("requestHash"))) {
+    private Optional<Reservation> find(String tenantId, String key) {
+        return jdbc.query("""
+            SELECT REQUEST_HASH, STATUS, RESPONSE_CODE, RESPONSE_REF, RESPONSE_PAYLOAD
+              FROM CS_IDEMPOTENCY
+             WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND EXPIRES_AT >= SYSTIMESTAMP
+            """, (rs, row) -> new Reservation(
+                Status.valueOf(rs.getString("STATUS")), tenantId, key, rs.getString("REQUEST_HASH"),
+                (Integer) rs.getObject("RESPONSE_CODE"), rs.getString("RESPONSE_REF"),
+                rs.getString("RESPONSE_PAYLOAD")), tenantId, key).stream().findFirst();
+    }
+
+    private static boolean sameResponse(Reservation current, Integer code, String reference, String payload) {
+        return java.util.Objects.equals(current.responseCode(), code)
+                && java.util.Objects.equals(current.responseReference(), reference)
+                && java.util.Objects.equals(current.responsePayload(), payload);
+    }
+
+    private static void verifyHash(Reservation current, String hash) {
+        if (!hash.equals(current.requestHash())) {
             throw new IllegalArgumentException("Idempotency key was already used with a different request hash");
         }
-        String status = record.attributes().get("status");
-        Status result = switch (status == null ? "" : status) {
-            case "COMPLETED" -> Status.COMPLETED;
-            case "FAILED" -> Status.FAILED;
-            default -> Status.IN_PROGRESS;
-        };
-        return new Reservation(result, record);
     }
 
-    private static void validate(String value, String name) {
-        if (value == null || value.isBlank()) throw new IllegalArgumentException(name + " is required");
+    private static void validateIdentity(String tenantId, String key, String hash) {
+        requireText(tenantId, "tenantId", 100);
+        requireText(key, "idempotencyKey", 200);
+        requireText(hash, "requestHash", 128);
     }
 
-    private static Throwable unwrap(Throwable error) {
-        return error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
+    private static void requireText(String value, String name, int maxLength) {
+        if (value == null || value.isBlank() || value.length() > maxLength) {
+            throw new IllegalArgumentException(name + " must be non-blank and at most " + maxLength + " characters");
+        }
     }
 }
