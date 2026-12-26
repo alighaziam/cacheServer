@@ -41,7 +41,7 @@ class IdempotencyServiceTest {
 
     @Test
     void rejectsMissingTransactionalCallback() {
-        assertThrows(NullPointerException.class,
+        assertThrows(IllegalArgumentException.class,
                 () -> service.executeOnce("tenant-a", "key-1", "hash", null));
     }
 
