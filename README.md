@@ -11,7 +11,7 @@ CacheServer is a Spring Boot-based transparent reverse proxy and distributed-sta
 
 ## Repository layout
 - cache-server-core: framework-independent state contracts.
-- cache-server-bootstrap: Spring Boot Gateway runtime, Redis/Oracle adapters, session/idempotency services, security and optional Oracle outbox dispatcher.
+- cache-server-bootstrap: Spring Boot Gateway runtime, Redis/Oracle adapters, session/idempotency services with response replay, security and optional Oracle outbox dispatcher.
 - docs/: architecture, security and state storage decisions.
 - .github/workflows/ci.yml: Maven verification.
 
@@ -26,7 +26,7 @@ mvn -pl cache-server-bootstrap -am spring-boot:run
 
 Set BACKEND_BASE_URL, REDIS_HOST, ORACLE_JDBC_URL, ORACLE_USERNAME and ORACLE_PASSWORD for your environment. Oracle migrations are disabled by default until the database is configured. Set FLYWAY_ENABLED=true only after reviewing the migration target.
 
-The Oracle retention cleanup is disabled by default. Enable it with RETENTION_ENABLED=true after reviewing the retention policy. It deletes expired Oracle state and old PUBLISHED outbox events in bounded batches; FAILED events and audit events are retained. See docs/recovery.md for the recovery matrix and retention settings.
+The Oracle retention cleanup is disabled by default. Enable it with RETENTION_ENABLED=true after reviewing the retention policy. It deletes expired Oracle state and idempotency reservations plus old PUBLISHED outbox events in bounded batches; FAILED outbox events and audit events are retained. See docs/recovery.md for the recovery matrix and retention settings.
 
 The transactional outbox is disabled by default. To enable HTTP delivery, set OUTBOX_ENABLED=true and OUTBOX_WEBHOOK_URL to a trusted receiver. Delivery is at-least-once; receivers must deduplicate using the X-Event-ID header. The payload is sent as JSON, with tenant and event metadata in headers. Tune OUTBOX_MAX_ATTEMPTS, OUTBOX_LEASE_SECONDS and OUTBOX_POLL_INTERVAL_MS as needed.
 

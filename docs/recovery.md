@@ -27,11 +27,15 @@ A worker claim has a finite lease. Set OUTBOX_LEASE_SECONDS longer than the rece
 
 ## Retention
 
-The optional Oracle retention job is disabled by default. Enable it with RETENTION_ENABLED=true. It deletes expired rows from CS_STATE_METADATA in bounded batches (the foreign key cascades to CS_STATE_VALUE) and removes only old PUBLISHED outbox events. It does not delete FAILED, NEW or PROCESSING events, and it does not purge audit events.
+The optional Oracle retention job is disabled by default. Enable it with RETENTION_ENABLED=true. It deletes expired rows from CS_STATE_METADATA in bounded batches (the foreign key cascades to CS_STATE_VALUE), expired CS_IDEMPOTENCY reservations, and only old PUBLISHED outbox events. It does not delete FAILED, NEW or PROCESSING outbox events, and it does not purge audit events.
 
 Configure:
 - RETENTION_CLEANUP_INTERVAL_MS (default 1 hour)
 - RETENTION_BATCH_SIZE (default 500 rows per table and run)
 - RETENTION_PUBLISHED_OUTBOX_DAYS (default 30 days)
+
+## Idempotency response replay
+
+CS_IDEMPOTENCY is the durable source of truth, scoped by tenant and key. The unique key arbitrates concurrent first requests. The request hash must match on every retry. After successful processing, call the response-aware complete overload to persist the HTTP status, response reference and response payload. Use replay to retrieve the stored response only for a matching request hash and a COMPLETED reservation. Do not put credentials, payment-card data, secrets or other prohibited sensitive values in a replay payload. Expired reservations are eligible for bounded retention cleanup.
 
 Review legal, audit and business retention requirements before enabling automated deletion. Expiration timestamps must be set intentionally by the owning service.
