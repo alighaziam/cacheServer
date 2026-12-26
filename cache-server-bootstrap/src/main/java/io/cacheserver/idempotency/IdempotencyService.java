@@ -89,10 +89,10 @@ public class IdempotencyService {
         validateIdentity(tenantId, key, requestHash);
         return Mono.fromCallable(() -> {
             Optional<Reservation> found = find(tenantId, key);
-            if (found.isEmpty()) return Optional.empty();
+            if (found.isEmpty()) return Optional.<Reservation>empty();
             Reservation current = found.get();
             verifyHash(current, requestHash);
-            return current.status() == Status.COMPLETED ? found : Optional.empty();
+            return current.status() == Status.COMPLETED ? found : Optional.<Reservation>empty();
         }).subscribeOn(Schedulers.boundedElastic()).toFuture();
     }
 
