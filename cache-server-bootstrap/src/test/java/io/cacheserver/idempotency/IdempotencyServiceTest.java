@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 
 class IdempotencyServiceTest {
     private final IdempotencyService service =
-            new IdempotencyService(null, null, Duration.ofDays(7));
+            new IdempotencyService(null, null, Duration.ofDays(7), Duration.ofMinutes(2));
 
     @Test
     void rejectsBlankTenant() {
@@ -41,13 +41,25 @@ class IdempotencyServiceTest {
 
     @Test
     void rejectsMissingTransactionalCallback() {
-        assertThrows(NullPointerException.class,
+        assertThrows(IllegalArgumentException.class,
                 () -> service.executeOnce("tenant-a", "key-1", "hash", null));
+    }
+
+    @Test
+    void rejectsZeroReservationLease() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new IdempotencyService(null, null, Duration.ofDays(7), Duration.ZERO));
+    }
+
+    @Test
+    void rejectsReservationLeaseNotShorterThanRetention() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new IdempotencyService(null, null, Duration.ofMinutes(2), Duration.ofMinutes(2)));
     }
 
     @Test
     void rejectsZeroRetention() {
         assertThrows(IllegalArgumentException.class,
-                () -> new IdempotencyService(null, null, Duration.ZERO));
+                () -> new IdempotencyService(null, null, Duration.ZERO, Duration.ofMinutes(2)));
     }
 }

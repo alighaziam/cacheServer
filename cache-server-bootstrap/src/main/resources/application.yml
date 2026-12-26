@@ -49,6 +49,7 @@ cacheserver:
     ttl: ${SESSION_TTL:PT30M}
   idempotency:
     retention: ${IDEMPOTENCY_RETENTION:P7D}
+    reservation-lease: ${IDEMPOTENCY_RESERVATION_LEASE:PT2M}
   outbox:
     enabled: ${OUTBOX_ENABLED:false}
     poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:1000}

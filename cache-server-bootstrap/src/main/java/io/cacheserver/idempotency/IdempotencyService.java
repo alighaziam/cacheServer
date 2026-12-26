@@ -2,18 +2,20 @@ package io.cacheserver.idempotency;
 
 import java.time.Duration;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.Assert;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 /**
- * Oracle-backed idempotency store. A unique (tenant,key) constraint arbitrates
- * concurrent first requests; response data is persisted for deterministic replay.
+ * Oracle-backed idempotency store with lease-based recovery for abandoned reservations.
+ * The row lock held during executeOnce prevents a live business transaction from being reclaimed.
  */
 @Service
 public class IdempotencyService {
@@ -26,15 +28,14 @@ public class IdempotencyService {
             String requestHash,
             Integer responseCode,
             String responseReference,
-            String responsePayload) {
+            String responsePayload,
+            String claimToken) {
     }
 
-    /** A business result and the exact response representation persisted for replay. */
     public record TransactionalResponse<T>(
             T value, Integer responseCode, String responseReference, String responsePayload) {
     }
 
-    /** replayed=true means value is null and the persisted response fields must be returned. */
     public record Execution<T>(T value, Reservation reservation, boolean replayed) {
     }
 
@@ -46,15 +47,22 @@ public class IdempotencyService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final Duration retention;
+    private final Duration reservationLease;
 
     public IdempotencyService(JdbcTemplate jdbc, TransactionTemplate transactions,
-            @Value("${cacheserver.idempotency.retention:P7D}") Duration retention) {
+            @Value("${cacheserver.idempotency.retention:P7D}") Duration retention,
+            @Value("${cacheserver.idempotency.reservation-lease:PT2M}") Duration reservationLease) {
         if (retention == null || retention.isNegative() || retention.isZero()) {
             throw new IllegalArgumentException("Idempotency retention must be positive");
+        }
+        if (reservationLease == null || reservationLease.isNegative()
+                || reservationLease.isZero() || reservationLease.compareTo(retention) >= 0) {
+            throw new IllegalArgumentException("Reservation lease must be positive and shorter than retention");
         }
         this.jdbc = jdbc;
         this.transactions = transactions;
         this.retention = retention;
+        this.reservationLease = reservationLease;
     }
 
     public CompletionStage<Reservation> reserve(String tenantId, String idempotencyKey, String requestHash) {
@@ -64,21 +72,15 @@ public class IdempotencyService {
     }
 
     /**
-     * Executes the business operation and stores its response in one Oracle transaction.
-     *
-     * The initial reservation is committed first so concurrent requests can observe IN_PROGRESS.
-     * The callback must perform its business writes using the same DataSource/transaction manager.
-     * OutboxService.append participates in this transaction when it uses the application's
-     * shared TransactionTemplate. A thrown exception rolls back business writes, outbox inserts
-     * and the COMPLETED transition together.
-     *
-     * A replay returns value=null; the caller must return the persisted response fields instead.
-     * IN_PROGRESS and FAILED reservations are deliberately not executed a second time.
+     * Reservation is committed before the business transaction. The row is then locked FOR UPDATE
+     * for the full business transaction, preventing lease reclamation while the callback is alive.
+     * If the process dies, Oracle releases the lock and a retry may reclaim the row after its lease.
+     * The claim token fences a stale process from completing a reservation reclaimed by another one.
      */
     public <T> Execution<T> executeOnce(
             String tenantId, String key, String requestHash, TransactionalOperation<T> operation) {
         validateIdentity(tenantId, key, requestHash);
-        java.util.Objects.requireNonNull(operation, "operation");
+        Assert.notNull(operation, "operation must not be null");
 
         Reservation reservation = reserveBlocking(tenantId, key, requestHash);
         if (reservation.status() == Status.COMPLETED) {
@@ -90,6 +92,7 @@ public class IdempotencyService {
         }
 
         return transactions.execute(status -> {
+            lockAndVerifyClaim(tenantId, key, requestHash, reservation.claimToken());
             try {
                 TransactionalResponse<T> response = java.util.Objects.requireNonNull(
                         operation.execute(), "transactional operation response");
@@ -97,16 +100,17 @@ public class IdempotencyService {
                 int changed = jdbc.update("""
                     UPDATE CS_IDEMPOTENCY
                        SET STATUS = 'COMPLETED', RESPONSE_CODE = ?, RESPONSE_REF = ?,
-                           RESPONSE_PAYLOAD = ?, UPDATED_AT = SYSTIMESTAMP
+                           RESPONSE_PAYLOAD = ?, UPDATED_AT = SYSTIMESTAMP,
+                           CLAIM_TOKEN = NULL, LEASE_UNTIL = NULL
                      WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND REQUEST_HASH = ?
-                       AND STATUS = 'IN_PROGRESS'
+                       AND STATUS = 'IN_PROGRESS' AND CLAIM_TOKEN = ?
                     """, response.responseCode(), response.responseReference(), response.responsePayload(),
-                        tenantId, key, requestHash);
+                        tenantId, key, requestHash, reservation.claimToken());
                 if (changed != 1) {
-                    throw new IllegalStateException("Idempotency reservation changed concurrently");
+                    throw new IllegalStateException("Idempotency reservation claim was lost");
                 }
                 Reservation completed = new Reservation(Status.COMPLETED, tenantId, key, requestHash,
-                        response.responseCode(), response.responseReference(), response.responsePayload());
+                        response.responseCode(), response.responseReference(), response.responsePayload(), null);
                 return new Execution<>(response.value(), completed, false);
             } catch (RuntimeException exception) {
                 throw exception;
@@ -116,13 +120,11 @@ public class IdempotencyService {
         });
     }
 
-    /** Backward-compatible completion when only an external response reference is retained. */
     public CompletionStage<Reservation> complete(String tenantId, String key, String requestHash,
             String responseReference) {
         return complete(tenantId, key, requestHash, null, responseReference, null);
     }
 
-    /** Persist the response needed to replay the original HTTP result. */
     public CompletionStage<Reservation> complete(String tenantId, String key, String requestHash,
             Integer responseCode, String responseReference, String responsePayload) {
         validateIdentity(tenantId, key, requestHash);
@@ -143,7 +145,6 @@ public class IdempotencyService {
                 .subscribeOn(Schedulers.boundedElastic()).toFuture();
     }
 
-    /** Returns the stored result only after successful completion and hash verification. */
     public CompletionStage<Optional<Reservation>> replay(String tenantId, String key, String requestHash) {
         validateIdentity(tenantId, key, requestHash);
         return Mono.fromCallable(() -> {
@@ -156,25 +157,55 @@ public class IdempotencyService {
     }
 
     private Reservation reserveBlocking(String tenantId, String key, String hash) {
+        String newClaimToken = UUID.randomUUID().toString();
         try {
             return transactions.execute(status -> {
-                // Expired keys may be reused; deletion and insertion are one transaction.
                 jdbc.update("""
                     DELETE FROM CS_IDEMPOTENCY
                      WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND EXPIRES_AT < SYSTIMESTAMP
                     """, tenantId, key);
                 jdbc.update("""
                     INSERT INTO CS_IDEMPOTENCY
-                      (TENANT_ID, IDEMPOTENCY_KEY, REQUEST_HASH, STATUS, CREATED_AT, UPDATED_AT, EXPIRES_AT)
+                      (TENANT_ID, IDEMPOTENCY_KEY, REQUEST_HASH, STATUS, CREATED_AT, UPDATED_AT,
+                       EXPIRES_AT, CLAIM_TOKEN, LEASE_UNTIL)
                     VALUES (?, ?, ?, 'IN_PROGRESS', SYSTIMESTAMP, SYSTIMESTAMP,
+                            SYSTIMESTAMP + NUMTODSINTERVAL(?, 'SECOND'), ?,
                             SYSTIMESTAMP + NUMTODSINTERVAL(?, 'SECOND'))
-                    """, tenantId, key, hash, retention.toSeconds());
-                return new Reservation(Status.RESERVED, tenantId, key, hash, null, null, null);
+                    """, tenantId, key, hash, retention.toSeconds(), newClaimToken, reservationLease.toSeconds());
+                return new Reservation(Status.RESERVED, tenantId, key, hash, null, null, null, newClaimToken);
             });
         } catch (DuplicateKeyException duplicate) {
             Reservation existing = find(tenantId, key).orElseThrow(() -> duplicate);
             verifyHash(existing, hash);
-            return existing;
+            if (existing.status() != Status.IN_PROGRESS) return existing;
+
+            // Conditional update is the recovery arbiter. If a live executeOnce holds the row lock,
+            // this waits; after commit the predicate no longer matches. After a crash, the lease
+            // is expired and the update safely assigns a fresh fencing token.
+            int reclaimed = transactions.execute(status -> jdbc.update("""
+                UPDATE CS_IDEMPOTENCY
+                   SET CLAIM_TOKEN = ?, LEASE_UNTIL = SYSTIMESTAMP + NUMTODSINTERVAL(?, 'SECOND'),
+                       UPDATED_AT = SYSTIMESTAMP
+                 WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND REQUEST_HASH = ?
+                   AND STATUS = 'IN_PROGRESS' AND LEASE_UNTIL < SYSTIMESTAMP
+                """, newClaimToken, reservationLease.toSeconds(), tenantId, key, hash));
+            if (reclaimed == 1) {
+                return new Reservation(Status.RESERVED, tenantId, key, hash, null, null, null, newClaimToken);
+            }
+            return find(tenantId, key).orElseThrow(() -> duplicate);
+        }
+    }
+
+    private void lockAndVerifyClaim(String tenantId, String key, String hash, String claimToken) {
+        String storedToken = jdbc.queryForObject("""
+            SELECT CLAIM_TOKEN
+              FROM CS_IDEMPOTENCY
+             WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND REQUEST_HASH = ?
+               AND STATUS = 'IN_PROGRESS' AND LEASE_UNTIL > SYSTIMESTAMP
+             FOR UPDATE
+            """, String.class, tenantId, key, hash);
+        if (!java.util.Objects.equals(storedToken, claimToken)) {
+            throw new IdempotencyInProgressException("Idempotency reservation lease expired or was reclaimed");
         }
     }
 
@@ -197,23 +228,24 @@ public class IdempotencyService {
             int changed = jdbc.update("""
                 UPDATE CS_IDEMPOTENCY
                    SET STATUS = ?, RESPONSE_CODE = ?, RESPONSE_REF = ?, RESPONSE_PAYLOAD = ?,
-                       UPDATED_AT = SYSTIMESTAMP
+                       UPDATED_AT = SYSTIMESTAMP, CLAIM_TOKEN = NULL, LEASE_UNTIL = NULL
                  WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND REQUEST_HASH = ? AND STATUS = 'IN_PROGRESS'
                 """, next.name(), responseCode, responseReference, responsePayload, tenantId, key, hash);
             if (changed != 1) throw new IllegalStateException("Idempotency reservation changed concurrently");
-            return new Reservation(next, tenantId, key, hash, responseCode, responseReference, responsePayload);
+            return new Reservation(next, tenantId, key, hash, responseCode, responseReference, responsePayload, null);
         });
     }
 
     private Optional<Reservation> find(String tenantId, String key) {
         return jdbc.query("""
-            SELECT REQUEST_HASH, STATUS, RESPONSE_CODE, RESPONSE_REF, RESPONSE_PAYLOAD
+            SELECT REQUEST_HASH, STATUS, RESPONSE_CODE, RESPONSE_REF, RESPONSE_PAYLOAD, CLAIM_TOKEN
               FROM CS_IDEMPOTENCY
              WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND EXPIRES_AT >= SYSTIMESTAMP
             """, (rs, row) -> new Reservation(
                 Status.valueOf(rs.getString("STATUS")), tenantId, key, rs.getString("REQUEST_HASH"),
-                (rs.getObject("RESPONSE_CODE") == null ? null : rs.getInt("RESPONSE_CODE")), rs.getString("RESPONSE_REF"),
-                rs.getString("RESPONSE_PAYLOAD")), tenantId, key).stream().findFirst();
+                (rs.getObject("RESPONSE_CODE") == null ? null : rs.getInt("RESPONSE_CODE")),
+                rs.getString("RESPONSE_REF"), rs.getString("RESPONSE_PAYLOAD"), rs.getString("CLAIM_TOKEN")),
+                tenantId, key).stream().findFirst();
     }
 
     private static boolean sameResponse(Reservation current, Integer code, String reference, String payload) {
