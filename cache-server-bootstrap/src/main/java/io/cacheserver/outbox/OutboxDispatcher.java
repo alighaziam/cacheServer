@@ -17,8 +17,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * marking the row PUBLISHED.
  */
 @Component
-@ConditionalOnProperty(prefix = "cacheserver.outbox", name = "enabled", havingValue = "true")
-@ConditionalOnBean(OutboxPublisher.class)
+@org.springframework.boot.autoconfigure.condition.ConditionalOnExpression("'\${cacheserver.outbox.enabled:false}' == 'true' and '\${cacheserver.outbox.webhook-url:}' != ''")
 public class OutboxDispatcher {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
@@ -94,7 +93,7 @@ public class OutboxDispatcher {
                 Integer.class, eventId, owner);
         if (attempts == null) return;
         boolean exhausted = attempts >= maxAttempts;
-        long delaySeconds = Math.min(3600L, 1L << Math.min(attempts, 11));
+        long delaySeconds = Math.min(3600L, 1L << Math.min(attempts, 12));
         jdbc.update("""
             UPDATE CS_OUTBOX_EVENT
                SET STATUS = ?, AVAILABLE_AT = SYSTIMESTAMP + NUMTODSINTERVAL(?, 'SECOND'),
