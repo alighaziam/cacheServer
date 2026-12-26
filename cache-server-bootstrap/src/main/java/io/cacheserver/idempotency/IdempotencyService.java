@@ -62,7 +62,10 @@ public class IdempotencyService {
         if (responseCode != null && (responseCode < 100 || responseCode > 599)) {
             throw new IllegalArgumentException("responseCode must be between 100 and 599");
         }
-        if (responsePayload != null && responsePayload.length() > 1_000_000) {\n            throw new IllegalArgumentException("responsePayload must be at most 1,000,000 characters");\n        }\n        if (responseReference != null && responseReference.length() > 500) {
+        if (responsePayload != null && responsePayload.length() > 1_000_000) {
+            throw new IllegalArgumentException("responsePayload must be at most 1,000,000 characters");
+        }
+        if (responseReference != null && responseReference.length() > 500) {
             throw new IllegalArgumentException("responseReference must be at most 500 characters");
         }
         return Mono.fromCallable(() -> transition(tenantId, key, requestHash, Status.COMPLETED,
