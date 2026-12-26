@@ -55,6 +55,11 @@ cacheserver:
     lease-seconds: ${OUTBOX_LEASE_SECONDS:60}
     max-attempts: ${OUTBOX_MAX_ATTEMPTS:12}
     # Configure OUTBOX_WEBHOOK_URL to activate HTTP delivery.
+  retention:
+    enabled: ${RETENTION_ENABLED:false}
+    cleanup-interval-ms: ${RETENTION_CLEANUP_INTERVAL_MS:3600000}
+    batch-size: ${RETENTION_BATCH_SIZE:500}
+    published-outbox-days: ${RETENTION_PUBLISHED_OUTBOX_DAYS:30}
 logging:
   level:
     root: INFO
