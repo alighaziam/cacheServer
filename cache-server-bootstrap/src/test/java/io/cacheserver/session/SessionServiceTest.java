@@ -19,7 +19,7 @@ class SessionServiceTest {
 
     @Test void createsHighEntropySessionWithExpiryAndTenantScope() {
         when(store.create(any())).thenAnswer(invocation ->
-                CompletableFuture.completedFuture(invocation.getArgument(0)));
+                CompletableFuture.completedFuture((StateRecord) invocation.getArgument(0)));
         StateRecord created = sessions.create("tenant-a", Map.of("role", "user")).toCompletableFuture().join();
         assertEquals(StateCategory.SESSION, created.category());
         assertEquals("tenant-a", created.tenantId());

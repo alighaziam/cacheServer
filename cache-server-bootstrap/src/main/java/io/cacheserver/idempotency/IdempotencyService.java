@@ -36,9 +36,12 @@ public class IdempotencyService {
         validate(idempotencyKey, "idempotencyKey");
         validate(requestHash, "requestHash");
         return stateStore.find(tenantId, StateCategory.IDEMPOTENCY_RECORD, idempotencyKey)
-                .thenCompose(existing -> existing
-                        .map(record -> CompletableFuture.completedFuture(resolve(record, requestHash)))
-                        .orElseGet(() -> createReservation(tenantId, idempotencyKey, requestHash)));
+                .thenCompose(existing -> {
+                    if (existing.isPresent()) {
+                        return CompletableFuture.completedFuture(resolve(existing.get(), requestHash));
+                    }
+                    return createReservation(tenantId, idempotencyKey, requestHash);
+                });
     }
 
     public CompletionStage<StateRecord> complete(String tenantId, String idempotencyKey,
@@ -57,9 +60,12 @@ public class IdempotencyService {
                 now, now.plus(retention), Map.of("requestHash", hash, "status", "IN_PROGRESS"));
         return stateStore.create(record).thenApply(created -> new Reservation(Status.RESERVED, created))
                 .exceptionallyCompose(error -> stateStore.find(tenantId, StateCategory.IDEMPOTENCY_RECORD, key)
-                        .thenCompose(existing -> existing
-                                .map(value -> CompletableFuture.completedFuture(resolve(value, hash)))
-                                .orElseGet(() -> CompletableFuture.failedFuture(unwrap(error)))));
+                        .thenCompose(existing -> {
+                            if (existing.isPresent()) {
+                                return CompletableFuture.completedFuture(resolve(existing.get(), hash));
+                            }
+                            return CompletableFuture.failedFuture(unwrap(error));
+                        }));
     }
 
     private CompletionStage<StateRecord> transition(String tenantId, String key, String hash,
