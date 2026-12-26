@@ -28,6 +28,8 @@ A reverse proxy cannot safely discover arbitrary JVM heap objects, ThreadLocal v
 1. Oracle is the source of truth for durable business state.
 2. Redis is disposable and rebuildable where possible.
 3. Use optimistic version checks for concurrent state updates.
-4. Use a transactional outbox for Oracle-to-event/cache propagation.
-5. Define outage behavior per state category; never silently downgrade durable writes to Redis.
-6. Scope every key and query by tenant; derive tenant identity from validated authentication claims, not an untrusted header alone.
+4. Insert an outbox event in the same Oracle transaction as the business write; dispatch only after commit.
+5. Delivery is at-least-once, not exactly-once. Consumers must deduplicate by event ID. Expired processing leases are reclaimed; failures use bounded exponential backoff and eventually move to FAILED.
+6. Reconcile disposable Redis state from Oracle after recovery; never assume Redis survived an outage.
+7. Define outage behavior per state category; never silently downgrade durable writes to Redis.
+8. Scope every key and query by tenant; derive tenant identity from validated authentication claims, not an untrusted header alone.
