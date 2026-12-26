@@ -189,7 +189,7 @@ public class IdempotencyService {
                  WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND REQUEST_HASH = ?
                    AND STATUS = 'IN_PROGRESS' AND LEASE_UNTIL < SYSTIMESTAMP
                 """, newClaimToken, reservationLease.toSeconds(), tenantId, key, hash));
-            if (reclaimed != null && reclaimed == 1) {
+            if (reclaimed == 1) {
                 return new Reservation(Status.RESERVED, tenantId, key, hash, null, null, null, newClaimToken);
             }
             return find(tenantId, key).orElseThrow(() -> duplicate);
