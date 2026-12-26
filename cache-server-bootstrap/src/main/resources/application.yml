@@ -30,7 +30,6 @@ spring:
   cloud:
     gateway:
       routes:
-        # Explicit backend allow-list; never accept arbitrary client-supplied targets.
         - id: sample-backend
           uri: ${BACKEND_BASE_URL:http://localhost:9000}
           predicates:
@@ -42,6 +41,14 @@ management:
   endpoint.health.probes.enabled: true
   health.redis.enabled: true
   health.db.enabled: true
+cacheserver:
+  security:
+    enabled: ${SECURITY_ENABLED:false}
+    tenant-claim: ${TENANT_CLAIM:tenant_id}
+  session:
+    ttl: ${SESSION_TTL:PT30M}
+  idempotency:
+    retention: ${IDEMPOTENCY_RETENTION:P7D}
 logging:
   level:
     root: INFO

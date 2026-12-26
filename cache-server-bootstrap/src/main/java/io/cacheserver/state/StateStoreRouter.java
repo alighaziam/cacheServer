@@ -7,9 +7,11 @@ import io.cacheserver.state.oracle.OracleStateStore;
 import io.cacheserver.state.redis.RedisStateStore;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
+import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 
 /** Routes durable categories to Oracle and ephemeral categories to Redis. */
+@Primary
 @Component
 public class StateStoreRouter implements StateStore {
     private final StateStore redis;

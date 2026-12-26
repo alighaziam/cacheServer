@@ -11,12 +11,12 @@ CacheServer is a Spring Boot-based transparent reverse proxy and distributed-sta
 
 ## Repository layout
 - cache-server-core: framework-independent state contracts.
-- cache-server-bootstrap: Spring Boot Gateway runtime, Redis/Oracle integration and Flyway migrations.
-- docs/: architecture and security decisions.
+- cache-server-bootstrap: Spring Boot Gateway runtime, Redis/Oracle adapters, session/idempotency services and security.
+- docs/: architecture, security and state storage decisions.
 - .github/workflows/ci.yml: Maven verification.
 
 ## Run locally
-Requirements: JDK 21, Maven 3.9+, Docker.
+Requirements: JDK 21, Maven 3.9+, Docker, Redis and Oracle Database.
 
 ```bash
 docker compose up -d redis
@@ -26,9 +26,11 @@ mvn -pl cache-server-bootstrap -am spring-boot:run
 
 Set BACKEND_BASE_URL, REDIS_HOST, ORACLE_JDBC_URL, ORACLE_USERNAME and ORACLE_PASSWORD for your environment. Oracle migrations are disabled by default until the database is configured.
 
+The gateway fails closed by default. To enable authenticated routes, set SECURITY_ENABLED=true and OIDC_ISSUER_URI to a trusted OIDC issuer. Configure TENANT_CLAIM if your JWT uses a different tenant claim. Never trust a client-supplied X-Tenant-ID header.
+
 The sample Gateway route forwards /backend/** to the configured backend. Do not expose arbitrary destination URLs to callers.
 
 ## Critical limitation
 A proxy cannot automatically externalize arbitrary in-process JVM state, Hibernate persistence contexts, open database transactions, ThreadLocal values, local files or application-specific workflow state. Those require backend-side adapters/contracts. Never move an open DB transaction or Hibernate session into Redis.
 
-See docs/architecture.md and docs/security.md.
+See docs/architecture.md, docs/security.md and docs/state-storage.md.
