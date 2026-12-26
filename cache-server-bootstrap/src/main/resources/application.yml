@@ -49,6 +49,12 @@ cacheserver:
     ttl: ${SESSION_TTL:PT30M}
   idempotency:
     retention: ${IDEMPOTENCY_RETENTION:P7D}
+  outbox:
+    enabled: ${OUTBOX_ENABLED:false}
+    poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:1000}
+    lease-seconds: ${OUTBOX_LEASE_SECONDS:60}
+    max-attempts: ${OUTBOX_MAX_ATTEMPTS:12}
+    # Configure OUTBOX_WEBHOOK_URL to activate HTTP delivery.
 logging:
   level:
     root: INFO
