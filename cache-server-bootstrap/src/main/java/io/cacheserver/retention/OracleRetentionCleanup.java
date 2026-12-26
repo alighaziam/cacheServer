@@ -47,6 +47,14 @@ public class OracleRetentionCleanup {
                        AND ROWNUM <= ?
                  )
                 """, batchSize);
+            int expiredIdempotency = jdbc.update("""
+                DELETE FROM CS_IDEMPOTENCY
+                 WHERE ROWID IN (
+                    SELECT ROWID FROM CS_IDEMPOTENCY
+                     WHERE EXPIRES_AT < SYSTIMESTAMP
+                       AND ROWNUM <= ?
+                 )
+                """, batchSize);
             int publishedEvents = jdbc.update("""
                 DELETE FROM CS_OUTBOX_EVENT
                  WHERE ROWID IN (
@@ -57,14 +65,14 @@ public class OracleRetentionCleanup {
                        AND ROWNUM <= ?
                  )
                 """, publishedOutboxRetentionDays, batchSize);
-            return new CleanupResult(expiredState, publishedEvents);
+            return new CleanupResult(expiredState, expiredIdempotency, publishedEvents);
         });
-        if (result != null && (result.expiredState() > 0 || result.publishedEvents() > 0)) {
-            log.info("Oracle retention cleanup removed {} expired state records and {} published outbox events",
-                    result.expiredState(), result.publishedEvents());
+        if (result != null && (result.expiredState() > 0 || result.expiredIdempotency() > 0 || result.publishedEvents() > 0)) {
+            log.info("Oracle retention cleanup removed {} expired state records, {} idempotency records and {} published outbox events",
+                    result.expiredState(), result.expiredIdempotency(), result.publishedEvents());
         }
     }
 
-    public record CleanupResult(int expiredState, int publishedEvents) {
+    public record CleanupResult(int expiredState, int expiredIdempotency, int publishedEvents) {
     }
 }
