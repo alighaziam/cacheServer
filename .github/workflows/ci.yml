@@ -17,4 +17,6 @@ jobs:
           java-version: "21"
           cache: maven
       - name: Build and test
+        env:
+          DOCKER_API_VERSION: "1.40"
         run: mvn --batch-mode --no-transfer-progress verify
