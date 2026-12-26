@@ -13,6 +13,10 @@ import org.springframework.context.annotation.Configuration;
 class StateStoreResilienceConfiguration {
     @Bean
     StateStoreResilience stateStoreResilience(
+            @Value("${cacheserver.state.resilience.retry.max-attempts:2}") int retryMaxAttempts,
+            @Value("${cacheserver.state.resilience.retry.initial-backoff:100ms}") Duration retryInitialBackoff,
+            @Value("${cacheserver.state.resilience.retry.max-backoff:1s}") Duration retryMaxBackoff,
+            @Value("${cacheserver.state.resilience.retry.jitter:0.5}") double retryJitter,
             @Value("${cacheserver.state.resilience.redis.timeout:2s}") Duration redisTimeout,
             @Value("${cacheserver.state.resilience.redis.failure-rate-threshold:50}") float redisFailureRate,
             @Value("${cacheserver.state.resilience.redis.slow-call-rate-threshold:80}") float redisSlowCallRate,
@@ -36,7 +40,8 @@ class StateStoreResilienceConfiguration {
         CircuitBreaker oracle = registry.circuitBreaker("oracle-state-store", policy(
                 oracleFailureRate, oracleSlowCallRate, oracleSlowCallDuration, oracleWindow,
                 oracleMinimumCalls, oracleOpenWait, oracleHalfOpenCalls));
-        return new StateStoreResilience(redis, redisTimeout, oracle, oracleTimeout);
+        return new StateStoreResilience(redis, redisTimeout, oracle, oracleTimeout, retryMaxAttempts,
+                retryInitialBackoff, retryMaxBackoff, retryJitter);
     }
 
     private CircuitBreakerConfig policy(float failureRate, float slowCallRate, Duration slowCallDuration,
