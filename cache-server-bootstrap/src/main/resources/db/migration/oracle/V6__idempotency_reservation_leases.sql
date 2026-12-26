@@ -3,11 +3,14 @@ ALTER TABLE CS_IDEMPOTENCY ADD (
     LEASE_UNTIL TIMESTAMP WITH TIME ZONE
 );
 
--- Existing in-flight reservations receive a short grace lease. A retry can
--- reclaim them after this timestamp; completed/failed records are not affected.
+-- Backfill every historical row before enforcing NOT NULL. Terminal rows keep
+-- their expiry as an inert lease value; only IN_PROGRESS rows are reclaimable.
 UPDATE CS_IDEMPOTENCY
    SET CLAIM_TOKEN = LOWER(RAWTOHEX(SYS_GUID())),
-       LEASE_UNTIL = SYSTIMESTAMP + NUMTODSINTERVAL(120, 'SECOND')
+       LEASE_UNTIL = EXPIRES_AT;
+
+UPDATE CS_IDEMPOTENCY
+   SET LEASE_UNTIL = SYSTIMESTAMP + NUMTODSINTERVAL(120, 'SECOND')
  WHERE STATUS = 'IN_PROGRESS';
 
 ALTER TABLE CS_IDEMPOTENCY MODIFY (
