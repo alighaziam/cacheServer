@@ -31,7 +31,7 @@ public class StateStoreRouter implements StateStore {
     }
 
     @Override public CompletionStage<Optional<StateRecord>> find(String tenantId, StateCategory category, String key) {
-        return resilience.execute(category, () -> selectedStore(category).find(tenantId, category, key));
+        return resilience.executeRead(category, () -> selectedStore(category).find(tenantId, category, key));
     }
 
     @Override public CompletionStage<StateRecord> create(StateRecord record) {

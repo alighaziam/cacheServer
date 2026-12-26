@@ -44,6 +44,11 @@ management:
 cacheserver:
   state:
     resilience:
+      retry:
+        max-attempts: ${STATE_READ_RETRY_MAX_ATTEMPTS:2}
+        initial-backoff: ${STATE_READ_RETRY_INITIAL_BACKOFF:100ms}
+        max-backoff: ${STATE_READ_RETRY_MAX_BACKOFF:1s}
+        jitter: ${STATE_READ_RETRY_JITTER:0.5}
       redis:
         timeout: ${REDIS_STATE_TIMEOUT:2s}
         failure-rate-threshold: ${REDIS_STATE_FAILURE_RATE_THRESHOLD:50}
