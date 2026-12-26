@@ -1,10 +1,7 @@
 package io.cacheserver.outbox;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -17,7 +14,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * marking the row PUBLISHED.
  */
 @Component
-@org.springframework.boot.autoconfigure.condition.ConditionalOnExpression("'\${cacheserver.outbox.enabled:false}' == 'true' and '\${cacheserver.outbox.webhook-url:}' != ''")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnExpression("'${cacheserver.outbox.enabled:false}' == 'true' and '${cacheserver.outbox.webhook-url:}' != ''")
 public class OutboxDispatcher {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
