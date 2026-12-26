@@ -29,6 +29,20 @@ public class IdempotencyService {
             String responsePayload) {
     }
 
+    /** A business result and the exact response representation persisted for replay. */
+    public record TransactionalResponse<T>(
+            T value, Integer responseCode, String responseReference, String responsePayload) {
+    }
+
+    /** replayed=true means value is null and the persisted response fields must be returned. */
+    public record Execution<T>(T value, Reservation reservation, boolean replayed) {
+    }
+
+    @FunctionalInterface
+    public interface TransactionalOperation<T> {
+        TransactionalResponse<T> execute() throws Exception;
+    }
+
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final Duration retention;
@@ -49,6 +63,59 @@ public class IdempotencyService {
                 .subscribeOn(Schedulers.boundedElastic()).toFuture();
     }
 
+    /**
+     * Executes the business operation and stores its response in one Oracle transaction.
+     *
+     * The initial reservation is committed first so concurrent requests can observe IN_PROGRESS.
+     * The callback must perform its business writes using the same DataSource/transaction manager.
+     * OutboxService.append participates in this transaction when it uses the application's
+     * shared TransactionTemplate. A thrown exception rolls back business writes, outbox inserts
+     * and the COMPLETED transition together.
+     *
+     * A replay returns value=null; the caller must return the persisted response fields instead.
+     * IN_PROGRESS and FAILED reservations are deliberately not executed a second time.
+     */
+    public <T> Execution<T> executeOnce(
+            String tenantId, String key, String requestHash, TransactionalOperation<T> operation) {
+        validateIdentity(tenantId, key, requestHash);
+        java.util.Objects.requireNonNull(operation, "operation");
+
+        Reservation reservation = reserveBlocking(tenantId, key, requestHash);
+        if (reservation.status() == Status.COMPLETED) {
+            return new Execution<>(null, reservation, true);
+        }
+        if (reservation.status() != Status.RESERVED) {
+            throw new IdempotencyInProgressException(
+                    "An operation with this tenant and idempotency key is already " + reservation.status());
+        }
+
+        return transactions.execute(status -> {
+            try {
+                TransactionalResponse<T> response = java.util.Objects.requireNonNull(
+                        operation.execute(), "transactional operation response");
+                validateResponse(response.responseCode(), response.responseReference(), response.responsePayload());
+                int changed = jdbc.update("""
+                    UPDATE CS_IDEMPOTENCY
+                       SET STATUS = 'COMPLETED', RESPONSE_CODE = ?, RESPONSE_REF = ?,
+                           RESPONSE_PAYLOAD = ?, UPDATED_AT = SYSTIMESTAMP
+                     WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND REQUEST_HASH = ?
+                       AND STATUS = 'IN_PROGRESS'
+                    """, response.responseCode(), response.responseReference(), response.responsePayload(),
+                        tenantId, key, requestHash);
+                if (changed != 1) {
+                    throw new IllegalStateException("Idempotency reservation changed concurrently");
+                }
+                Reservation completed = new Reservation(Status.COMPLETED, tenantId, key, requestHash,
+                        response.responseCode(), response.responseReference(), response.responsePayload());
+                return new Execution<>(response.value(), completed, false);
+            } catch (RuntimeException exception) {
+                throw exception;
+            } catch (Exception exception) {
+                throw new IllegalStateException("Idempotent business operation failed", exception);
+            }
+        });
+    }
+
     /** Backward-compatible completion when only an external response reference is retained. */
     public CompletionStage<Reservation> complete(String tenantId, String key, String requestHash,
             String responseReference) {
@@ -59,15 +126,7 @@ public class IdempotencyService {
     public CompletionStage<Reservation> complete(String tenantId, String key, String requestHash,
             Integer responseCode, String responseReference, String responsePayload) {
         validateIdentity(tenantId, key, requestHash);
-        if (responseCode != null && (responseCode < 100 || responseCode > 599)) {
-            throw new IllegalArgumentException("responseCode must be between 100 and 599");
-        }
-        if (responsePayload != null && responsePayload.length() > 1_000_000) {
-            throw new IllegalArgumentException("responsePayload must be at most 1,000,000 characters");
-        }
-        if (responseReference != null && responseReference.length() > 500) {
-            throw new IllegalArgumentException("responseReference must be at most 500 characters");
-        }
+        validateResponse(responseCode, responseReference, responsePayload);
         return Mono.fromCallable(() -> transition(tenantId, key, requestHash, Status.COMPLETED,
                         responseCode, responseReference, responsePayload))
                 .subscribeOn(Schedulers.boundedElastic()).toFuture();
@@ -161,6 +220,18 @@ public class IdempotencyService {
         return java.util.Objects.equals(current.responseCode(), code)
                 && java.util.Objects.equals(current.responseReference(), reference)
                 && java.util.Objects.equals(current.responsePayload(), payload);
+    }
+
+    private static void validateResponse(Integer responseCode, String responseReference, String responsePayload) {
+        if (responseCode != null && (responseCode < 100 || responseCode > 599)) {
+            throw new IllegalArgumentException("responseCode must be between 100 and 599");
+        }
+        if (responsePayload != null && responsePayload.length() > 1_000_000) {
+            throw new IllegalArgumentException("responsePayload must be at most 1,000,000 characters");
+        }
+        if (responseReference != null && responseReference.length() > 500) {
+            throw new IllegalArgumentException("responseReference must be at most 500 characters");
+        }
     }
 
     private static void verifyHash(Reservation current, String hash) {
