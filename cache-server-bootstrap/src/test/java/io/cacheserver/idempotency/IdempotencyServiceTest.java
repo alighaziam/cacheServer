@@ -34,6 +34,18 @@ class IdempotencyServiceTest {
     }
 
     @Test
+    void rejectsOversizedReplayPayload() {
+        assertThrows(IllegalArgumentException.class,
+                () -> service.complete("tenant-a", "key-1", "hash", 200, null, "x".repeat(1_000_001)));
+    }
+
+    @Test
+    void rejectsMissingTransactionalCallback() {
+        assertThrows(NullPointerException.class,
+                () -> service.executeOnce("tenant-a", "key-1", "hash", null));
+    }
+
+    @Test
     void rejectsZeroRetention() {
         assertThrows(IllegalArgumentException.class,
                 () -> new IdempotencyService(null, null, Duration.ZERO));

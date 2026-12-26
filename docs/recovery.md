@@ -39,3 +39,33 @@ Configure:
 CS_IDEMPOTENCY is the durable source of truth, scoped by tenant and key. The unique key arbitrates concurrent first requests. The request hash must match on every retry. After successful processing, call the response-aware complete overload to persist the HTTP status, response reference and response payload. Use replay to retrieve the stored response only for a matching request hash and a COMPLETED reservation. Do not put credentials, payment-card data, secrets or other prohibited sensitive values in a replay payload. Expired reservations are eligible for bounded retention cleanup.
 
 Review legal, audit and business retention requirements before enabling automated deletion. Expiration timestamps must be set intentionally by the owning service.
+
+
+## Atomic idempotent business execution
+
+For operations that need a durable business write and an event, use
+`IdempotencyService.executeOnce(tenantId, key, requestHash, operation)`
+rather than calling `reserve`, performing work, and later calling the asynchronous
+`complete` method.
+
+The method commits the initial `IN_PROGRESS` reservation first. It then executes
+the supplied business callback and the `COMPLETED` response update inside one
+Oracle transaction. The callback may call `OutboxService.append`; that insert
+joins the same transaction only when both services use the same DataSource and
+Spring transaction manager with REQUIRED propagation. Configure one transaction
+manager for these JDBC operations and do not use REQUIRES_NEW for the outbox
+append. If the callback throws, business writes, outbox inserts and the response
+completion all roll back together.
+
+When `executeOnce` returns `replayed=true`, its `value` is null by design;
+return the persisted `responseCode`, `responseReference` and
+`responsePayload` from the reservation. A request that encounters an
+`IN_PROGRESS` or `FAILED` reservation is not executed again and should be
+reported as a conflict/retryable condition according to the API contract.
+
+**Recovery limitation:** a process crash after the reservation commits but
+before the business transaction completes can leave an `IN_PROGRESS` row.
+Automatic lease-based reclamation is not implemented yet. Do not delete or
+reset these rows blindly: first verify that the original operation cannot still
+be running, then apply an audited operator recovery procedure. A future
+migration should add a reservation lease and safe stale-claim protocol.
