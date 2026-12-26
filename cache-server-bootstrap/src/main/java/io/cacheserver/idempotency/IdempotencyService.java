@@ -150,7 +150,7 @@ public class IdempotencyService {
              WHERE TENANT_ID = ? AND IDEMPOTENCY_KEY = ? AND EXPIRES_AT >= SYSTIMESTAMP
             """, (rs, row) -> new Reservation(
                 Status.valueOf(rs.getString("STATUS")), tenantId, key, rs.getString("REQUEST_HASH"),
-                (Integer) rs.getObject("RESPONSE_CODE"), rs.getString("RESPONSE_REF"),
+                (rs.getObject("RESPONSE_CODE") == null ? null : rs.getInt("RESPONSE_CODE")), rs.getString("RESPONSE_REF"),
                 rs.getString("RESPONSE_PAYLOAD")), tenantId, key).stream().findFirst();
     }
 
