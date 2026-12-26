@@ -63,9 +63,21 @@ return the persisted `responseCode`, `responseReference` and
 `IN_PROGRESS` or `FAILED` reservation is not executed again and should be
 reported as a conflict/retryable condition according to the API contract.
 
-**Recovery limitation:** a process crash after the reservation commits but
-before the business transaction completes can leave an `IN_PROGRESS` row.
-Automatic lease-based reclamation is not implemented yet. Do not delete or
-reset these rows blindly: first verify that the original operation cannot still
-be running, then apply an audited operator recovery procedure. A future
-migration should add a reservation lease and safe stale-claim protocol.
+**Lease recovery:** `IDEMPOTENCY_RESERVATION_LEASE` (default `PT2M`) controls
+how long an unclaimed reservation remains valid. A retry with the same tenant,
+key and request hash may reclaim an expired `IN_PROGRESS` row by atomically
+replacing its claim token and lease. The claim token fences a stale executor
+from completing a reservation reclaimed by another request.
+
+Before invoking the callback, `executeOnce` locks the reservation row with
+`SELECT ... FOR UPDATE` and verifies the claim token and lease. The row lock
+is held through the business transaction. A concurrent reclaim therefore
+waits for a live operation to commit or roll back; after commit the status is
+no longer reclaimable, and after a process crash Oracle releases the lock so a
+retry can reclaim only after the lease expires.
+
+Recovery is retry-driven: no background worker executes abandoned business
+callbacks. A client must retry with the same idempotency key and request hash.
+Do not manually clear or alter claim tokens. Set the lease long enough for
+expected database admission delays, and monitor old `IN_PROGRESS` rows because
+an operation that is never retried remains reserved until expiration/retention.
